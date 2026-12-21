@@ -2,17 +2,19 @@
 
 Screenshots no Windows que convertem HDR → SDR sem deixar a imagem lavada.
 
-- **Ctrl+Shift+P**: captura a janela em foco (jogo em janela sem bordas, por exemplo).
-- **Ctrl+Shift+O**: congela a tela; arraste um retângulo, clique numa janela,
+- **PrtSc**: captura a janela em foco (jogo em janela sem bordas, por exemplo).
+- **Ctrl+PrtSc**: congela a tela; arraste um retângulo, clique numa janela,
   ou Enter para o monitor inteiro. Esc cancela.
 - Atalhos configuráveis em `%APPDATA%\MistyShot\settings.ini`
-  (`hotkeyWindow=`, `hotkeyRegion=`, ex.: `Alt+F12`, `Ctrl+PrtSc`). Log em `log.txt` na mesma pasta.
+  (`hotkeyWindow=`, `hotkeyRegion=`, ex.: `Ctrl+Shift+P`, `Alt+F12`). Log em `log.txt` na mesma pasta.
 - Salva PNG em `Imagens\MistyShot` e copia para a área de transferência.
 - Menu da bandeja: PNG 16 bits, guardar o original HDR (.jxr), brilho da
   conversão, iniciar com o Windows.
 
-PrtSc puro não é o padrão porque o Windows 11 o entrega à Ferramenta de
-Captura antes de qualquer atalho registrado.
+O Windows 11 entrega o PrtSc à Ferramenta de Captura antes de qualquer atalho
+registrado, então combinações com PrtSc usam um hook de teclado que consome só
+essas teclas (Alt+PrtSc e Win+PrtSc continuam com o Windows). Não precisa
+mudar nada nas configurações do Windows.
 
 ## Como a conversão funciona
 
