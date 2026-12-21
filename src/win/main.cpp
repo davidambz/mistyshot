@@ -23,6 +23,13 @@
 
 using namespace misty;
 
+#ifndef MISTY_VERSION_STR
+#define MISTY_VERSION_STR "dev"
+#endif
+#define MISTY_WIDEN2(x) L##x
+#define MISTY_WIDEN(x) MISTY_WIDEN2(x)
+#define MISTY_VERSION_W MISTY_WIDEN(MISTY_VERSION_STR)
+
 namespace {
 
 constexpr UINT WM_TRAY = WM_APP + 1;
@@ -185,6 +192,8 @@ void AddTrayIcon() {
 void ShowMenu() {
     HMENU m = CreatePopupMenu();
     auto check = [](bool b) { return UINT(b ? MF_CHECKED : MF_UNCHECKED); };
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"MistyShot " MISTY_VERSION_W);
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, kCmdWindow, (L"Capturar janela\t" + g_settings.hotkeyWindow).c_str());
     AppendMenuW(m, MF_STRING, kCmdRegion, (L"Capturar região\t" + g_settings.hotkeyRegion).c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -575,6 +584,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_ENDSESSION:  // logoff, or an installer closing us
+            if (wp) DestroyWindow(hwnd);
+            return 0;
         case WM_DESTROY:
             Shell_NotifyIconW(NIM_DELETE, &g_nid);
             PostQuitMessage(0);
