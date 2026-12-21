@@ -1,3 +1,31 @@
+#include <winver.h>
 #include "../src/win/resource.h"
+
 IDI_APP ICON "mistyshot.ico"
 1 24 "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION MISTY_VERSION_MAJOR, MISTY_VERSION_MINOR, MISTY_VERSION_PATCH, 0
+PRODUCTVERSION MISTY_VERSION_MAJOR, MISTY_VERSION_MINOR, MISTY_VERSION_PATCH, 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041604B0"
+        BEGIN
+            VALUE "CompanyName", "David Ambrozio"
+            VALUE "FileDescription", "MistyShot"
+            VALUE "FileVersion", MISTY_VERSION_STR
+            VALUE "InternalName", "mistyshot"
+            VALUE "OriginalFilename", "mistyshot.exe"
+            VALUE "ProductName", "MistyShot"
+            VALUE "ProductVersion", MISTY_VERSION_STR
+            VALUE "LegalCopyright", "GPL-3.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0416, 1200
+    END
+END

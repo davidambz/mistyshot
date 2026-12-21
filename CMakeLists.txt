@@ -5,6 +5,15 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# Release builds get it from the git tag (see .github/workflows/release.yml).
+set(MISTY_VERSION "1.0.0" CACHE STRING "MistyShot version (X.Y.Z)")
+if(NOT MISTY_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
+  message(FATAL_ERROR "MISTY_VERSION must be X.Y.Z, got '${MISTY_VERSION}'")
+endif()
+set(MISTY_VERSION_MAJOR ${CMAKE_MATCH_1})
+set(MISTY_VERSION_MINOR ${CMAKE_MATCH_2})
+set(MISTY_VERSION_PATCH ${CMAKE_MATCH_3})
+
 find_package(Threads REQUIRED)
 
 add_library(misty_core STATIC src/core/tonemap.cpp)
@@ -23,7 +32,11 @@ if(WIN32)
     src/win/overlay.cpp
     src/win/save.cpp
     res/app.rc)
-  target_compile_definitions(mistyshot PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_compile_definitions(mistyshot PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
+    MISTY_VERSION_STR="${MISTY_VERSION}"
+    MISTY_VERSION_MAJOR=${MISTY_VERSION_MAJOR}
+    MISTY_VERSION_MINOR=${MISTY_VERSION_MINOR}
+    MISTY_VERSION_PATCH=${MISTY_VERSION_PATCH})
   target_compile_options(mistyshot PRIVATE /utf-8 /EHsc /permissive- /W3 /bigobj)
   target_link_options(mistyshot PRIVATE /MANIFEST:NO)
   target_link_libraries(mistyshot PRIVATE misty_core
