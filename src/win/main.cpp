@@ -1,6 +1,6 @@
 // MistyShot: tray app that takes HDR-correct screenshots on Windows.
-//   Ctrl+Shift+P  -> the window in focus (e.g. a borderless game)
-//   Ctrl+Shift+O  -> freeze the screen and pick a rectangle or a window
+//   PrtSc       -> the window in focus (e.g. a borderless game)
+//   Ctrl+PrtSc  -> freeze the screen and pick a rectangle or a window
 // Both configurable in %APPDATA%\MistyShot\settings.ini.
 
 #include <windows.h>
@@ -9,6 +9,7 @@
 #include <winrt/base.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cwctype>
 #include <string>
@@ -55,8 +56,8 @@ struct Settings {
     bool png16 = false;
     bool jxr = false;
     float exposure = 1.0f;
-    std::wstring hotkeyWindow = L"Ctrl+Shift+P";
-    std::wstring hotkeyRegion = L"Ctrl+Shift+O";
+    std::wstring hotkeyWindow = L"PrtSc";
+    std::wstring hotkeyRegion = L"Ctrl+PrtSc";
 };
 
 HINSTANCE g_inst;
@@ -96,10 +97,10 @@ void LoadSettings() {
     g_settings.jxr = b(L"jxr", false);
     GetPrivateProfileStringW(L"MistyShot", L"exposure", L"1.0", buf, ARRAYSIZE(buf), ini.c_str());
     g_settings.exposure = std::clamp(float(_wtof(buf)), 0.25f, 4.0f);
-    GetPrivateProfileStringW(L"MistyShot", L"hotkeyWindow", L"Ctrl+Shift+P", buf, ARRAYSIZE(buf),
+    GetPrivateProfileStringW(L"MistyShot", L"hotkeyWindow", L"PrtSc", buf, ARRAYSIZE(buf),
                              ini.c_str());
     g_settings.hotkeyWindow = buf;
-    GetPrivateProfileStringW(L"MistyShot", L"hotkeyRegion", L"Ctrl+Shift+O", buf, ARRAYSIZE(buf),
+    GetPrivateProfileStringW(L"MistyShot", L"hotkeyRegion", L"Ctrl+PrtSc", buf, ARRAYSIZE(buf),
                              ini.c_str());
     g_settings.hotkeyRegion = buf;
 }
@@ -407,20 +408,85 @@ bool ParseHotkey(const std::wstring& text, Hotkey& hk) {
     return hk.vk != 0;
 }
 
+// PrintScreen bindings go through a low-level keyboard hook instead of
+// RegisterHotKey: Windows 11 hands PrtSc to the Snipping Tool before any
+// registered hotkey sees it. The hook swallows only the exact combinations
+// bound here (Alt/Win+PrtSc etc. still reach Windows) and fires on key-up,
+// the event Windows reliably delivers for PrtSc. It runs on its own thread,
+// so a capture in progress never delays the keyboard in a game.
+constexpr UINT WM_PRTKEY = WM_APP + 3;  // hook -> main: wParam up, lParam binding
+std::atomic<UINT> g_prtMods[2] = {~0u, ~0u};  // [window, region]; ~0 = unbound
+
+UINT HeldMods() {
+    auto held = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    UINT m = 0;
+    if (held(VK_CONTROL)) m |= MOD_CONTROL;
+    if (held(VK_SHIFT)) m |= MOD_SHIFT;
+    if (held(VK_MENU)) m |= MOD_ALT;
+    if (held(VK_LWIN) || held(VK_RWIN)) m |= MOD_WIN;
+    return m;
+}
+
+LRESULT CALLBACK KeyHook(int code, WPARAM wp, LPARAM lp) {
+    static int pressed = -1;  // binding matched on key-down, until key-up
+    if (code == HC_ACTION &&
+        reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp)->vkCode == VK_SNAPSHOT) {
+        bool up = wp == WM_KEYUP || wp == WM_SYSKEYUP;
+        int which = pressed;
+        if (which < 0) {
+            UINT mods = HeldMods();
+            for (int i = 0; i < 2; ++i)
+                if (g_prtMods[i] == mods) which = i;
+        }
+        if (which >= 0) {
+            PostMessageW(g_hwnd, WM_PRTKEY, up, which);
+            pressed = up ? -1 : which;
+            return 1;
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+DWORD WINAPI HookThread(void*) {
+    HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyHook, GetModuleHandleW(nullptr), 0);
+    if (!hook) {
+        PostMessageW(g_hwnd, WM_PRTKEY, 2, LPARAM(GetLastError()));  // 2 = hook failed
+        return 1;
+    }
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    }
+    UnhookWindowsHookEx(hook);
+    return 0;
+}
+
+DWORD g_hookThreadId = 0;
+HANDLE g_hookThread = nullptr;
+
 void RegisterHotkeys() {
     UnregisterHotKey(g_hwnd, kHotWindow);
     UnregisterHotKey(g_hwnd, kHotRegion);
     std::wstring failed;
+    bool needHook = false;
+    int index = 0;
     for (auto [id, text] : {std::pair{kHotWindow, g_settings.hotkeyWindow},
                             std::pair{kHotRegion, g_settings.hotkeyRegion}}) {
+        int i = index++;
+        g_prtMods[i] = ~0u;
         Hotkey hk;
         if (!ParseHotkey(text, hk)) {
             failed += L" " + text + L" (inválido)";
             continue;
         }
-        if (!RegisterHotKey(g_hwnd, id, hk.mods | MOD_NOREPEAT, hk.vk))
+        if (hk.vk == VK_SNAPSHOT) {
+            g_prtMods[i] = hk.mods;
+            needHook = true;
+        } else if (!RegisterHotKey(g_hwnd, id, hk.mods | MOD_NOREPEAT, hk.vk)) {
             failed += L" " + text + L" (ocupado: " + std::to_wstring(GetLastError()) + L")";
+        }
     }
+    if (needHook && !g_hookThread)
+        g_hookThread = CreateThread(nullptr, 0, HookThread, nullptr, 0, &g_hookThreadId);
     if (!failed.empty())
         Notify(L"MistyShot: atalho não registrado",
                L"Falhou:" + failed + L". Troque em settings.ini ou use o menu do ícone.", true);
@@ -437,6 +503,17 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     switch (msg) {
+        case WM_PRTKEY:
+            if (wp == 2) {
+                Notify(L"MistyShot", L"Não consegui instalar o atalho do PrintScreen (" +
+                                         std::to_wstring(lp) + L"). Use o menu do ícone.",
+                       true);
+                return 0;
+            }
+            Log(std::wstring(L"PrtSc ") + (wp ? L"solta" : L"apertada") + L", atalho " +
+                std::to_wstring(lp + 1));
+            if (wp) PostMessageW(hwnd, WM_HOTKEY, lp == 0 ? kHotWindow : kHotRegion, 0);
+            return 0;
         case WM_HOTKEY:
             Log(L"atalho " + std::to_wstring(wp));
             if (wp == kHotWindow) Run(CaptureFocusedWindow);
@@ -573,6 +650,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+    }
+    if (g_hookThread) {
+        PostThreadMessageW(g_hookThreadId, WM_QUIT, 0, 0);
+        WaitForSingleObject(g_hookThread, 1000);
+        CloseHandle(g_hookThread);
     }
     CloseHandle(single);
     return 0;
