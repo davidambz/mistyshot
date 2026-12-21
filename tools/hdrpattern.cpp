@@ -3,6 +3,7 @@
 //   hdrpattern --hdr <index> on|off toggle Windows HDR on a monitor
 //   hdrpattern <monitor index>      borderless FP16 scRGB window covering that
 //                                   monitor, drawing known values in nits
+//   hdrpattern --analyze <jxr> <sdrWhiteNits>   HDR statistics of a capture
 //   hdrpattern --check <png> <w> <h> <sdrWhiteNits>
 //                                   samples patch centers of a capture of the
 //                                   pattern (w x h) and prints them
@@ -19,6 +20,7 @@
 #include <wincodec.h>
 #include <winrt/base.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -302,6 +304,48 @@ int Check(const wchar_t* path, int w, int h, float white) {
     return 0;
 }
 
+// Loads a .jxr (scRGB FP16) and reports its HDR statistics.
+int Analyze(const wchar_t* path, float white) {
+    winrt::com_ptr<IWICImagingFactory> wic;
+    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.put()));
+    winrt::com_ptr<IWICBitmapDecoder> dec;
+    if (FAILED(wic->CreateDecoderFromFilename(path, nullptr, GENERIC_READ,
+                                              WICDecodeMetadataCacheOnDemand, dec.put())))
+        return 1;
+    winrt::com_ptr<IWICBitmapFrameDecode> frame;
+    dec->GetFrame(0, frame.put());
+    UINT w, h;
+    frame->GetSize(&w, &h);
+    winrt::com_ptr<IWICFormatConverter> conv;
+    wic->CreateFormatConverter(conv.put());
+    if (FAILED(conv->Initialize(frame.get(), GUID_WICPixelFormat128bppRGBAFloat,
+                                WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+        return 2;
+    ImageF img;
+    img.w = int(w);
+    img.h = int(h);
+    img.px.resize(size_t(w) * h * 4);
+    conv->CopyPixels(nullptr, w * 16, UINT(img.px.size() * 4), reinterpret_cast<BYTE*>(img.px.data()));
+    size_t above = 0, neg = 0;
+    float mx = 0;
+    for (size_t i = 0; i < size_t(w) * h; ++i) {
+        float* p = &img.px[i * 4];
+        float m = std::max({p[0], p[1], p[2]}) * 80.0f;
+        mx = std::max(mx, m);
+        if (m > white * 1.03f) ++above;
+        if (std::min({p[0], p[1], p[2]}) < -0.001f) ++neg;
+    }
+    ToneMapOptions opt;
+    opt.sdrWhiteNits = white;
+    for (float pct : {0.5f, 0.9f, 0.99f, 0.999f}) {
+        opt.peakPercentile = pct;
+        wprintf(L"p%.1f %.1f nits\n", pct * 100, EstimatePeakNits(img, opt));
+    }
+    wprintf(L"%ux%u max %.1f nits, above SDR white %.3f%%, out of BT.709 %.3f%%\n", w, h, mx,
+            100.0 * above / (double(w) * h), 100.0 * neg / (double(w) * h));
+    return 0;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -311,6 +355,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc >= 4 && !wcscmp(argv[1], L"--hdr")) return SetHdr(_wtoi(argv[2]), argv[3][1] == L'n');
     if (argc >= 6 && !wcscmp(argv[1], L"--check"))
         return Check(argv[2], _wtoi(argv[3]), _wtoi(argv[4]), float(_wtof(argv[5])));
+    if (argc >= 4 && !wcscmp(argv[1], L"--analyze")) return Analyze(argv[2], float(_wtof(argv[3])));
     if (argc >= 2) return Show(_wtoi(argv[1]));
     return 1;
 }

@@ -40,11 +40,13 @@ public static class E2E {
         Thread.Sleep(80);
         mouse_event(4, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(100);
     }
-    // vk with optional ctrl.
-    public static void Key(byte vk, bool ctrl) {
+    // vk with optional ctrl / shift.
+    public static void Key(byte vk, bool ctrl, bool shift = false) {
         if (ctrl) { keybd_event(0x11, 0, 0, UIntPtr.Zero); Thread.Sleep(30); }
+        if (shift) { keybd_event(0x10, 0, 0, UIntPtr.Zero); Thread.Sleep(30); }
         keybd_event(vk, 0, 0, UIntPtr.Zero); Thread.Sleep(40);
         keybd_event(vk, 0, 2, UIntPtr.Zero); Thread.Sleep(30);
+        if (shift) { keybd_event(0x10, 0, 2, UIntPtr.Zero); Thread.Sleep(30); }
         if (ctrl) { keybd_event(0x11, 0, 2, UIntPtr.Zero); }
         Thread.Sleep(50);
     }
@@ -73,7 +75,7 @@ public static class E2E {
 "@
 [E2E]::Init()
 
-$VK_SNAPSHOT = 0x2C; $VK_ESCAPE = 0x1B; $VK_RETURN = 0x0D
+$VK_SNAPSHOT = 0x2C; $VK_P = 0x50; $VK_O = 0x4F; $VK_ESCAPE = 0x1B; $VK_RETURN = 0x0D
 
 function Newest($dir) {
     Get-ChildItem $dir -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
