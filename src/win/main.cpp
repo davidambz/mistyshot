@@ -498,15 +498,24 @@ DWORD WINAPI HookThread(void*) {
 // Windows 11 "Use the Print Screen key to open screen capture". While it's on,
 // the Snipping Tool gets PrtSc ahead of registered hotkeys, which leaves the
 // hook as the only way in, and the hook can't see keys pressed in games that
-// run as administrator. Missing value = on (the Windows 11 default).
+// run as administrator. A missing value means the default: on in Windows 11,
+// off in Windows 10.
 constexpr wchar_t kKeyboardKey[] = L"Control Panel\\Keyboard";
 constexpr wchar_t kSnippingValue[] = L"PrintScreenKeyForSnippingEnabled";
 
+bool IsWindows11() {
+    wchar_t build[16] = {};
+    DWORD size = sizeof(build);
+    RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+                 L"CurrentBuildNumber", RRF_RT_REG_SZ, nullptr, build, &size);
+    return _wtoi(build) >= 22000;
+}
+
 bool SnippingOwnsPrtSc() {
-    DWORD v = 1, size = sizeof(v);
+    DWORD v = 0, size = sizeof(v);
     if (RegGetValueW(HKEY_CURRENT_USER, kKeyboardKey, kSnippingValue, RRF_RT_REG_DWORD, nullptr, &v,
                      &size) != ERROR_SUCCESS)
-        return true;
+        return IsWindows11();
     return v != 0;
 }
 
