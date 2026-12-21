@@ -1,6 +1,7 @@
 // MistyShot: tray app that takes HDR-correct screenshots on Windows.
-//   PrintScreen       -> the window in focus (e.g. a borderless game)
-//   Ctrl+PrintScreen  -> freeze the screen and pick a rectangle or a window
+//   Ctrl+Shift+P  -> the window in focus (e.g. a borderless game)
+//   Ctrl+Shift+O  -> freeze the screen and pick a rectangle or a window
+// Both configurable in %APPDATA%\MistyShot\settings.ini.
 
 #include <windows.h>
 #include <shellapi.h>
@@ -54,6 +55,8 @@ struct Settings {
     bool png16 = false;
     bool jxr = false;
     float exposure = 1.0f;
+    std::wstring hotkeyWindow = L"Ctrl+Shift+P";
+    std::wstring hotkeyRegion = L"Ctrl+Shift+O";
 };
 
 HINSTANCE g_inst;
@@ -93,6 +96,12 @@ void LoadSettings() {
     g_settings.jxr = b(L"jxr", false);
     GetPrivateProfileStringW(L"MistyShot", L"exposure", L"1.0", buf, ARRAYSIZE(buf), ini.c_str());
     g_settings.exposure = std::clamp(float(_wtof(buf)), 0.25f, 4.0f);
+    GetPrivateProfileStringW(L"MistyShot", L"hotkeyWindow", L"Ctrl+Shift+P", buf, ARRAYSIZE(buf),
+                             ini.c_str());
+    g_settings.hotkeyWindow = buf;
+    GetPrivateProfileStringW(L"MistyShot", L"hotkeyRegion", L"Ctrl+Shift+O", buf, ARRAYSIZE(buf),
+                             ini.c_str());
+    g_settings.hotkeyRegion = buf;
 }
 
 void SaveSettings() {
@@ -107,6 +116,8 @@ void SaveSettings() {
     wchar_t e[32];
     swprintf_s(e, L"%.2f", g_settings.exposure);
     w(L"exposure", e);
+    w(L"hotkeyWindow", g_settings.hotkeyWindow);
+    w(L"hotkeyRegion", g_settings.hotkeyRegion);
 }
 
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -133,7 +144,22 @@ void SetAutostart(bool on) {
 
 // ---------------------------------------------------------------- tray
 
+void Log(const std::wstring& line) {
+    std::wstring path = KnownFolder(FOLDERID_RoamingAppData) + L"\\MistyShot\\log.txt";
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 1 << 20)
+        DeleteFileW(path.c_str());  // keep it small
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"a, ccs=UTF-8") || !f) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    fwprintf(f, L"%04d-%02d-%02d %02d:%02d:%02d %s\n", t.wYear, t.wMonth, t.wDay, t.wHour,
+             t.wMinute, t.wSecond, line.c_str());
+    fclose(f);
+}
+
 void Notify(const std::wstring& title, const std::wstring& text, bool error = false) {
+    Log((error ? L"ERRO " : L"") + title + L": " + text);
     g_nid.uFlags = NIF_INFO;
     wcsncpy_s(g_nid.szInfoTitle, title.c_str(), _TRUNCATE);
     wcsncpy_s(g_nid.szInfo, text.c_str(), _TRUNCATE);
@@ -148,7 +174,8 @@ void AddTrayIcon() {
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = LoadIconW(g_inst, MAKEINTRESOURCEW(IDI_APP));
-    wcscpy_s(g_nid.szTip, L"MistyShot · PrtSc: janela · Ctrl+PrtSc: região");
+    wcsncpy_s(g_nid.szTip, (L"MistyShot · " + g_settings.hotkeyWindow + L": janela · " +
+                            g_settings.hotkeyRegion + L": região").c_str(), _TRUNCATE);
     Shell_NotifyIconW(NIM_ADD, &g_nid);
     g_nid.uVersion = NOTIFYICON_VERSION_4;
     Shell_NotifyIconW(NIM_SETVERSION, &g_nid);
@@ -157,8 +184,8 @@ void AddTrayIcon() {
 void ShowMenu() {
     HMENU m = CreatePopupMenu();
     auto check = [](bool b) { return UINT(b ? MF_CHECKED : MF_UNCHECKED); };
-    AppendMenuW(m, MF_STRING, kCmdWindow, L"Capturar janela\tPrtSc");
-    AppendMenuW(m, MF_STRING, kCmdRegion, L"Capturar região\tCtrl+PrtSc");
+    AppendMenuW(m, MF_STRING, kCmdWindow, (L"Capturar janela\t" + g_settings.hotkeyWindow).c_str());
+    AppendMenuW(m, MF_STRING, kCmdRegion, (L"Capturar região\t" + g_settings.hotkeyRegion).c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | check(g_settings.clipboard), kCmdClipboard,
                 L"Copiar para a área de transferência");
@@ -348,6 +375,60 @@ void Run(void (*fn)()) {
     g_busy = false;
 }
 
+// ---------------------------------------------------------------- keys
+
+struct Hotkey {
+    UINT mods = 0, vk = 0;
+};
+
+// "Ctrl+Shift+P", "Alt+F12", "Ctrl+PrtSc"... Returns false if unparseable.
+bool ParseHotkey(const std::wstring& text, Hotkey& hk) {
+    hk = {};
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t end = text.find(L'+', start);
+        if (end == std::wstring::npos) end = text.size();
+        std::wstring t = text.substr(start, end - start);
+        t.erase(0, t.find_first_not_of(L' '));
+        t.erase(t.find_last_not_of(L' ') + 1);
+        for (auto& c : t) c = wchar_t(towupper(c));
+        if (t == L"CTRL" || t == L"CONTROL") hk.mods |= MOD_CONTROL;
+        else if (t == L"SHIFT") hk.mods |= MOD_SHIFT;
+        else if (t == L"ALT") hk.mods |= MOD_ALT;
+        else if (t == L"WIN") hk.mods |= MOD_WIN;
+        else if (t.size() == 1 && iswalnum(t[0])) hk.vk = t[0];
+        else if (t.size() >= 2 && t.size() <= 3 && t[0] == L'F' && _wtoi(t.c_str() + 1) >= 1 &&
+                 _wtoi(t.c_str() + 1) <= 24)
+            hk.vk = VK_F1 + UINT(_wtoi(t.c_str() + 1)) - 1;
+        else if (t == L"PRTSC" || t == L"PRINTSCREEN") hk.vk = VK_SNAPSHOT;
+        else return false;
+        start = end + 1;
+    }
+    return hk.vk != 0;
+}
+
+void RegisterHotkeys() {
+    UnregisterHotKey(g_hwnd, kHotWindow);
+    UnregisterHotKey(g_hwnd, kHotRegion);
+    std::wstring failed;
+    for (auto [id, text] : {std::pair{kHotWindow, g_settings.hotkeyWindow},
+                            std::pair{kHotRegion, g_settings.hotkeyRegion}}) {
+        Hotkey hk;
+        if (!ParseHotkey(text, hk)) {
+            failed += L" " + text + L" (inválido)";
+            continue;
+        }
+        if (!RegisterHotKey(g_hwnd, id, hk.mods | MOD_NOREPEAT, hk.vk))
+            failed += L" " + text + L" (ocupado: " + std::to_wstring(GetLastError()) + L")";
+    }
+    if (!failed.empty())
+        Notify(L"MistyShot: atalho não registrado",
+               L"Falhou:" + failed + L". Troque em settings.ini ou use o menu do ícone.", true);
+    else
+        Notify(L"MistyShot rodando",
+               g_settings.hotkeyWindow + L": janela em foco · " + g_settings.hotkeyRegion + L": região");
+}
+
 // ---------------------------------------------------------------- window
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -357,6 +438,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (msg) {
         case WM_HOTKEY:
+            Log(L"atalho " + std::to_wstring(wp));
             if (wp == kHotWindow) Run(CaptureFocusedWindow);
             if (wp == kHotRegion) Run(CaptureRegion);
             return 0;
@@ -485,14 +567,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     AddTrayIcon();
 
-    bool okWin = RegisterHotKey(g_hwnd, kHotWindow, MOD_NOREPEAT, VK_SNAPSHOT);
-    bool okReg = RegisterHotKey(g_hwnd, kHotRegion, MOD_CONTROL | MOD_NOREPEAT, VK_SNAPSHOT);
-    if (!okWin || !okReg)
-        Notify(L"MistyShot: atalho ocupado",
-               L"Outro programa já usa o PrintScreen. Use o menu do ícone ou feche o outro app.",
-               true);
-    else
-        Notify(L"MistyShot rodando", L"PrtSc: janela em foco · Ctrl+PrtSc: região");
+    RegisterHotkeys();
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
