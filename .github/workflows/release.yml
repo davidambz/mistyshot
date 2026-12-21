@@ -27,7 +27,7 @@ jobs:
 
       - name: Build (Release)
         run: |
-          cmake -B build -G "Visual Studio 17 2022" -A x64 -DMISTY_VERSION="${{ steps.version.outputs.version }}"
+          cmake -B build -A x64 -DMISTY_VERSION="${{ steps.version.outputs.version }}"
           cmake --build build --config Release
 
       - name: Test
