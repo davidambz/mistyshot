@@ -1,0 +1,3 @@
+#include "../src/win/resource.h"
+IDI_APP ICON "mistyshot.ico"
+1 24 "app.manifest"
