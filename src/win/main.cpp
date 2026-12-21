@@ -5,6 +5,7 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include <dwmapi.h>
 #include <shlobj.h>
 #include <winrt/base.h>
 
@@ -42,6 +43,7 @@ enum Cmd : UINT {
     kCmdJxr,
     kCmdAutostart,
     kCmdOpenFolder,
+    kCmdPrtScEverywhere,
     kCmdQuit,
     kCmdExposure0 = 200,  // + index into kExposures
 };
@@ -62,6 +64,7 @@ struct Settings {
     bool clipboard = true;
     bool png16 = false;
     bool jxr = false;
+    bool askedSnipping = false;
     float exposure = 1.0f;
     std::wstring hotkeyWindow = L"PrtSc";
     std::wstring hotkeyRegion = L"Ctrl+PrtSc";
@@ -102,6 +105,7 @@ void LoadSettings() {
     g_settings.clipboard = b(L"clipboard", true);
     g_settings.png16 = b(L"png16", false);
     g_settings.jxr = b(L"jxr", false);
+    g_settings.askedSnipping = b(L"askedSnipping", false);
     GetPrivateProfileStringW(L"MistyShot", L"exposure", L"1.0", buf, ARRAYSIZE(buf), ini.c_str());
     g_settings.exposure = std::clamp(float(_wtof(buf)), 0.25f, 4.0f);
     GetPrivateProfileStringW(L"MistyShot", L"hotkeyWindow", L"PrtSc", buf, ARRAYSIZE(buf),
@@ -121,6 +125,7 @@ void SaveSettings() {
     w(L"clipboard", g_settings.clipboard ? L"1" : L"0");
     w(L"png16", g_settings.png16 ? L"1" : L"0");
     w(L"jxr", g_settings.jxr ? L"1" : L"0");
+    w(L"askedSnipping", g_settings.askedSnipping ? L"1" : L"0");
     wchar_t e[32];
     swprintf_s(e, L"%.2f", g_settings.exposure);
     w(L"exposure", e);
@@ -149,6 +154,10 @@ void SetAutostart(bool on) {
     }
     RegCloseKey(key);
 }
+
+// Defined with the hotkeys below.
+bool SnippingOwnsPrtSc();
+bool UsesPrtSc();
 
 // ---------------------------------------------------------------- tray
 
@@ -213,6 +222,9 @@ void ShowMenu() {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | check(AutostartEnabled()), kCmdAutostart,
                 L"Iniciar com o Windows");
+    if (UsesPrtSc())
+        AppendMenuW(m, MF_STRING | check(!SnippingOwnsPrtSc()), kCmdPrtScEverywhere,
+                    L"PrtSc também em jogos de administrador");
     AppendMenuW(m, MF_STRING, kCmdOpenFolder, L"Abrir pasta das capturas");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, kCmdQuit, L"Sair");
@@ -336,7 +348,21 @@ void CaptureFocusedWindow() {
     } else {
         mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
         name = WindowTitle(fg);
-        if (!CaptureWindow(fg, img, err)) return Notify(L"MistyShot", err, true);
+        if (!CaptureWindow(fg, img, err)) {
+            // Windows may refuse to capture some windows directly (e.g. ones
+            // running as administrator): cut the window out of its monitor.
+            Log(L"captura da janela falhou (" + err + L"), recortando do monitor");
+            MONITORINFO mi{sizeof(mi)};
+            GetMonitorInfoW(mon, &mi);
+            RECT wr, clip;
+            if (FAILED(DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, &wr, sizeof(wr))))
+                GetWindowRect(fg, &wr);
+            ImageF full;
+            if (!CaptureMonitor(mon, full, err)) return Notify(L"MistyShot", err, true);
+            if (!IntersectRect(&clip, &wr, &mi.rcMonitor)) clip = mi.rcMonitor;
+            OffsetRect(&clip, -mi.rcMonitor.left, -mi.rcMonitor.top);
+            img = full.Crop(clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top);
+        }
     }
     SaveCapture(img, QueryDisplay(mon), name);
 }
@@ -469,6 +495,48 @@ DWORD WINAPI HookThread(void*) {
     return 0;
 }
 
+// Windows 11 "Use the Print Screen key to open screen capture". While it's on,
+// the Snipping Tool gets PrtSc ahead of registered hotkeys, which leaves the
+// hook as the only way in, and the hook can't see keys pressed in games that
+// run as administrator. Missing value = on (the Windows 11 default).
+constexpr wchar_t kKeyboardKey[] = L"Control Panel\\Keyboard";
+constexpr wchar_t kSnippingValue[] = L"PrintScreenKeyForSnippingEnabled";
+
+bool SnippingOwnsPrtSc() {
+    DWORD v = 1, size = sizeof(v);
+    if (RegGetValueW(HKEY_CURRENT_USER, kKeyboardKey, kSnippingValue, RRF_RT_REG_DWORD, nullptr, &v,
+                     &size) != ERROR_SUCCESS)
+        return true;
+    return v != 0;
+}
+
+void SetSnippingOwnsPrtSc(bool on) {
+    DWORD v = on ? 1 : 0;
+    RegSetKeyValueW(HKEY_CURRENT_USER, kKeyboardKey, kSnippingValue, REG_DWORD, &v, sizeof(v));
+    SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, LPARAM(L"Keyboard"), SMTO_ABORTIFHUNG,
+                        1000, nullptr);
+    Log(std::wstring(L"PrtSc da Ferramenta de Captura ") + (on ? L"ligado" : L"desligado"));
+}
+
+bool UsesPrtSc() {
+    return g_prtMods[0] != ~0u || g_prtMods[1] != ~0u;
+}
+
+// Once: offer to give PrtSc to MistyShot everywhere.
+void MaybeAskSnipping() {
+    if (!UsesPrtSc() || !SnippingOwnsPrtSc() || g_settings.askedSnipping) return;
+    g_settings.askedSnipping = true;
+    SaveSettings();
+    int r = MessageBoxW(
+        nullptr,
+        L"O Windows está usando a tecla Print Screen para abrir a Ferramenta de Captura.\n\n"
+        L"O MistyShot já funciona assim na maioria dos jogos, mas em jogos que rodam como "
+        L"administrador o Windows entrega o PrtSc para a Ferramenta de Captura antes.\n\n"
+        L"Desligar essa opção do Windows agora? (Dá para mudar depois no menu do ícone.)",
+        L"MistyShot", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND);
+    if (r == IDYES) SetSnippingOwnsPrtSc(false);
+}
+
 DWORD g_hookThreadId = 0;
 HANDLE g_hookThread = nullptr;
 
@@ -488,8 +556,13 @@ void RegisterHotkeys() {
             continue;
         }
         if (hk.vk == VK_SNAPSHOT) {
+            // Hook for normal windows (gets PrtSc ahead of the Snipping Tool),
+            // plus a registered hotkey for games that run as administrator,
+            // where the hook is blind. When the hook takes the key, the
+            // registered one never sees it, so it can't fire twice.
             g_prtMods[i] = hk.mods;
             needHook = true;
+            RegisterHotKey(g_hwnd, id, hk.mods | MOD_NOREPEAT, hk.vk);
         } else if (!RegisterHotKey(g_hwnd, id, hk.mods | MOD_NOREPEAT, hk.vk)) {
             failed += L" " + text + L" (ocupado: " + std::to_wstring(GetLastError()) + L")";
         }
@@ -572,6 +645,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     break;
                 case kCmdAutostart:
                     SetAutostart(!AutostartEnabled());
+                    break;
+                case kCmdPrtScEverywhere:
+                    SetSnippingOwnsPrtSc(!SnippingOwnsPrtSc());
                     break;
                 case kCmdOpenFolder:
                     SHCreateDirectoryExW(nullptr, g_settings.folder.c_str(), nullptr);
@@ -657,6 +733,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     AddTrayIcon();
 
     RegisterHotkeys();
+    MaybeAskSnipping();
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
