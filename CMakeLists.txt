@@ -29,3 +29,11 @@ if(WIN32)
   target_link_libraries(mistyshot PRIVATE misty_core
     d3d11 dxgi dwmapi windowscodecs windowsapp shlwapi shell32 ole32 user32 gdi32 advapi32)
 endif()
+
+if(WIN32)
+  # Test tool: HDR pattern window + capture checker.
+  add_executable(hdrpattern tools/hdrpattern.cpp src/win/capture.cpp)
+  target_compile_definitions(hdrpattern PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_compile_options(hdrpattern PRIVATE /utf-8 /EHsc /permissive- /W3)
+  target_link_libraries(hdrpattern PRIVATE misty_core d3d11 dxgi windowscodecs windowsapp ole32 user32)
+endif()
