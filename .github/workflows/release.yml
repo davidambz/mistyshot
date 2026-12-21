@@ -1,0 +1,58 @@
+name: Release
+
+# Push an annotated tag to release:
+#   git tag -a v1.2.3 -m "O que mudou, em linguagem simples" && git push origin v1.2.3
+# The tag message becomes the release notes; the version comes from the tag.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Version from tag
+        id: version
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Build (Release)
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A x64 -DMISTY_VERSION="${{ steps.version.outputs.version }}"
+          cmake --build build --config Release
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build the installer
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\mistyshot.iss /DMyAppVersion="${{ steps.version.outputs.version }}"
+
+      - name: Release notes from the tag
+        run: |
+          # checkout may leave a lightweight ref; fetch the real tag object.
+          git fetch --force origin "refs/tags/${{ github.ref_name }}:refs/tags/${{ github.ref_name }}"
+          $message = (git tag -l --format="%(contents)" "${{ github.ref_name }}") -join "`n"
+          if ([string]::IsNullOrWhiteSpace($message)) { $message = "MistyShot ${{ steps.version.outputs.version }}." }
+          $message | Out-File -FilePath release-notes.md -Encoding utf8NoBOM
+
+      - name: Publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" `
+            "installer/output/MistyShotSetup-${{ steps.version.outputs.version }}.exe" `
+            --title "MistyShot ${{ steps.version.outputs.version }}" `
+            --notes-file release-notes.md
