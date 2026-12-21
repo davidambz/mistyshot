@@ -31,6 +31,7 @@ if(WIN32)
     src/win/capture.cpp
     src/win/overlay.cpp
     src/win/save.cpp
+    src/win/elevation.cpp
     res/app.rc)
   target_compile_definitions(mistyshot PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
     MISTY_VERSION_STR="${MISTY_VERSION}"
@@ -40,7 +41,7 @@ if(WIN32)
   target_compile_options(mistyshot PRIVATE /utf-8 /EHsc /permissive- /W3 /bigobj)
   target_link_options(mistyshot PRIVATE /MANIFEST:NO)
   target_link_libraries(mistyshot PRIVATE misty_core
-    d3d11 dxgi dwmapi windowscodecs windowsapp shlwapi shell32 ole32 user32 gdi32 advapi32)
+    d3d11 dxgi dwmapi windowscodecs windowsapp shlwapi shell32 ole32 oleaut32 user32 gdi32 advapi32 secur32)
 endif()
 
 if(WIN32)

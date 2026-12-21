@@ -20,6 +20,7 @@
 #include "capture.h"
 #include "overlay.h"
 #include "resource.h"
+#include "elevation.h"
 #include "save.h"
 
 using namespace misty;
@@ -43,7 +44,6 @@ enum Cmd : UINT {
     kCmdJxr,
     kCmdAutostart,
     kCmdOpenFolder,
-    kCmdPrtScEverywhere,
     kCmdQuit,
     kCmdExposure0 = 200,  // + index into kExposures
 };
@@ -64,7 +64,7 @@ struct Settings {
     bool clipboard = true;
     bool png16 = false;
     bool jxr = false;
-    bool askedSnipping = false;
+    bool autostart = true;
     float exposure = 1.0f;
     std::wstring hotkeyWindow = L"PrtSc";
     std::wstring hotkeyRegion = L"Ctrl+PrtSc";
@@ -105,7 +105,7 @@ void LoadSettings() {
     g_settings.clipboard = b(L"clipboard", true);
     g_settings.png16 = b(L"png16", false);
     g_settings.jxr = b(L"jxr", false);
-    g_settings.askedSnipping = b(L"askedSnipping", false);
+    g_settings.autostart = b(L"autostart", true);
     GetPrivateProfileStringW(L"MistyShot", L"exposure", L"1.0", buf, ARRAYSIZE(buf), ini.c_str());
     g_settings.exposure = std::clamp(float(_wtof(buf)), 0.25f, 4.0f);
     GetPrivateProfileStringW(L"MistyShot", L"hotkeyWindow", L"PrtSc", buf, ARRAYSIZE(buf),
@@ -125,7 +125,7 @@ void SaveSettings() {
     w(L"clipboard", g_settings.clipboard ? L"1" : L"0");
     w(L"png16", g_settings.png16 ? L"1" : L"0");
     w(L"jxr", g_settings.jxr ? L"1" : L"0");
-    w(L"askedSnipping", g_settings.askedSnipping ? L"1" : L"0");
+    w(L"autostart", g_settings.autostart ? L"1" : L"0");
     wchar_t e[32];
     swprintf_s(e, L"%.2f", g_settings.exposure);
     w(L"exposure", e);
@@ -133,31 +133,6 @@ void SaveSettings() {
     w(L"hotkeyRegion", g_settings.hotkeyRegion);
 }
 
-constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-
-bool AutostartEnabled() {
-    return RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"MistyShot", RRF_RT_REG_SZ, nullptr, nullptr,
-                        nullptr) == ERROR_SUCCESS;
-}
-
-void SetAutostart(bool on) {
-    HKEY key;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) return;
-    if (on) {
-        wchar_t exe[MAX_PATH];
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        std::wstring cmd = L"\"" + std::wstring(exe) + L"\"";
-        RegSetValueExW(key, L"MistyShot", 0, REG_SZ, reinterpret_cast<const BYTE*>(cmd.c_str()),
-                       DWORD((cmd.size() + 1) * sizeof(wchar_t)));
-    } else {
-        RegDeleteValueW(key, L"MistyShot");
-    }
-    RegCloseKey(key);
-}
-
-// Defined with the hotkeys below.
-bool SnippingOwnsPrtSc();
-bool UsesPrtSc();
 
 // ---------------------------------------------------------------- tray
 
@@ -220,11 +195,8 @@ void ShowMenu() {
                     kCmdExposure0 + i, kExposures[i].label);
     AppendMenuW(m, MF_POPUP, UINT_PTR(exp), L"Brilho da conversão HDR");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | check(AutostartEnabled()), kCmdAutostart,
+    AppendMenuW(m, MF_STRING | check(g_settings.autostart), kCmdAutostart,
                 L"Iniciar com o Windows");
-    if (UsesPrtSc())
-        AppendMenuW(m, MF_STRING | check(!SnippingOwnsPrtSc()), kCmdPrtScEverywhere,
-                    L"PrtSc também em jogos de administrador");
     AppendMenuW(m, MF_STRING, kCmdOpenFolder, L"Abrir pasta das capturas");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, kCmdQuit, L"Sair");
@@ -495,57 +467,6 @@ DWORD WINAPI HookThread(void*) {
     return 0;
 }
 
-// Windows 11 "Use the Print Screen key to open screen capture". While it's on,
-// the Snipping Tool gets PrtSc ahead of registered hotkeys, which leaves the
-// hook as the only way in, and the hook can't see keys pressed in games that
-// run as administrator. A missing value means the default: on in Windows 11,
-// off in Windows 10.
-constexpr wchar_t kKeyboardKey[] = L"Control Panel\\Keyboard";
-constexpr wchar_t kSnippingValue[] = L"PrintScreenKeyForSnippingEnabled";
-
-bool IsWindows11() {
-    wchar_t build[16] = {};
-    DWORD size = sizeof(build);
-    RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
-                 L"CurrentBuildNumber", RRF_RT_REG_SZ, nullptr, build, &size);
-    return _wtoi(build) >= 22000;
-}
-
-bool SnippingOwnsPrtSc() {
-    DWORD v = 0, size = sizeof(v);
-    if (RegGetValueW(HKEY_CURRENT_USER, kKeyboardKey, kSnippingValue, RRF_RT_REG_DWORD, nullptr, &v,
-                     &size) != ERROR_SUCCESS)
-        return IsWindows11();
-    return v != 0;
-}
-
-void SetSnippingOwnsPrtSc(bool on) {
-    DWORD v = on ? 1 : 0;
-    RegSetKeyValueW(HKEY_CURRENT_USER, kKeyboardKey, kSnippingValue, REG_DWORD, &v, sizeof(v));
-    SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, LPARAM(L"Keyboard"), SMTO_ABORTIFHUNG,
-                        1000, nullptr);
-    Log(std::wstring(L"PrtSc da Ferramenta de Captura ") + (on ? L"ligado" : L"desligado"));
-}
-
-bool UsesPrtSc() {
-    return g_prtMods[0] != ~0u || g_prtMods[1] != ~0u;
-}
-
-// Once: offer to give PrtSc to MistyShot everywhere.
-void MaybeAskSnipping() {
-    if (!UsesPrtSc() || !SnippingOwnsPrtSc() || g_settings.askedSnipping) return;
-    g_settings.askedSnipping = true;
-    SaveSettings();
-    int r = MessageBoxW(
-        nullptr,
-        L"O Windows está usando a tecla Print Screen para abrir a Ferramenta de Captura.\n\n"
-        L"O MistyShot já funciona assim na maioria dos jogos, mas em jogos que rodam como "
-        L"administrador o Windows entrega o PrtSc para a Ferramenta de Captura antes.\n\n"
-        L"Desligar essa opção do Windows agora? (Dá para mudar depois no menu do ícone.)",
-        L"MistyShot", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND);
-    if (r == IDYES) SetSnippingOwnsPrtSc(false);
-}
-
 DWORD g_hookThreadId = 0;
 HANDLE g_hookThread = nullptr;
 
@@ -565,13 +486,8 @@ void RegisterHotkeys() {
             continue;
         }
         if (hk.vk == VK_SNAPSHOT) {
-            // Hook for normal windows (gets PrtSc ahead of the Snipping Tool),
-            // plus a registered hotkey for games that run as administrator,
-            // where the hook is blind. When the hook takes the key, the
-            // registered one never sees it, so it can't fire twice.
             g_prtMods[i] = hk.mods;
             needHook = true;
-            RegisterHotKey(g_hwnd, id, hk.mods | MOD_NOREPEAT, hk.vk);
         } else if (!RegisterHotKey(g_hwnd, id, hk.mods | MOD_NOREPEAT, hk.vk)) {
             failed += L" " + text + L" (ocupado: " + std::to_wstring(GetLastError()) + L")";
         }
@@ -620,9 +536,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     Run(CaptureRegion);
                     break;
                 case NIN_BALLOONUSERCLICK:
-                    if (!g_lastFile.empty())
-                        ShellExecuteW(nullptr, L"open", g_lastFile.c_str(), nullptr, nullptr,
-                                      SW_SHOWNORMAL);
+                    if (!g_lastFile.empty()) ShellOpen(g_lastFile);
                     break;
             }
             return 0;
@@ -653,15 +567,19 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     SaveSettings();
                     break;
                 case kCmdAutostart:
-                    SetAutostart(!AutostartEnabled());
-                    break;
-                case kCmdPrtScEverywhere:
-                    SetSnippingOwnsPrtSc(!SnippingOwnsPrtSc());
+                    if (InstallTask(!g_settings.autostart)) {
+                        g_settings.autostart = !g_settings.autostart;
+                        SaveSettings();
+                    } else {
+                        Notify(L"MistyShot",
+                               L"Não consegui mudar a inicialização com o Windows "
+                               L"(reinstale o MistyShot).",
+                               true);
+                    }
                     break;
                 case kCmdOpenFolder:
                     SHCreateDirectoryExW(nullptr, g_settings.folder.c_str(), nullptr);
-                    ShellExecuteW(nullptr, L"open", g_settings.folder.c_str(), nullptr, nullptr,
-                                  SW_SHOWNORMAL);
+                    ShellOpen(g_settings.folder);
                     break;
                 case kCmdQuit:
                     DestroyWindow(hwnd);
@@ -720,6 +638,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         g_settings.exposure = 1.0f;
         return ShotCommand(argv[2]);
     }
+    // From the installer (elevated): `--install-task 1|0`, `--remove-task`.
+    if (argc == 3 && !wcscmp(argv[1], L"--install-task")) {
+        LoadSettings();
+        g_settings.autostart = argv[2][0] == L'1';
+        SaveSettings();
+        return InstallTask(g_settings.autostart) ? 0 : 1;
+    }
+    if (argc == 2 && !wcscmp(argv[1], L"--remove-task")) return RemoveTask() ? 0 : 1;
+
+    // Started unelevated (Start menu, double click): hand over to the
+    // elevated instance. `--elevated` marks a start that already went
+    // through that, so an account without admin rights runs as is, no loop.
+    bool handedOver = argc >= 2 && !wcscmp(argv[1], L"--elevated");
+    if (!IsElevated() && !handedOver && RelaunchElevated()) return 0;
+
     HANDLE single = CreateMutexW(nullptr, TRUE, L"MistyShot.SingleInstance");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         MessageBoxW(nullptr, L"O MistyShot já está rodando (ícone na bandeja).", L"MistyShot",
@@ -739,10 +672,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"MistyShot", 0, 0, 0, 0, 0, nullptr, nullptr,
                              inst, nullptr);
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    // Elevated: let Explorer (not elevated) reach us for tray clicks.
+    ChangeWindowMessageFilterEx(g_hwnd, WM_TRAY, MSGFLT_ALLOW, nullptr);
+    ChangeWindowMessageFilterEx(g_hwnd, g_taskbarCreated, MSGFLT_ALLOW, nullptr);
     AddTrayIcon();
+    Log(IsElevated() ? L"rodando como administrador"
+                     : L"rodando sem administrador: o PrtSc não funciona em jogos elevados");
 
     RegisterHotkeys();
-    MaybeAskSnipping();
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
