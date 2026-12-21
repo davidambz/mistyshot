@@ -36,7 +36,8 @@ faz uma conversão pensada para jogos:
 ## Download
 
 Baixe o **`MistyShotSetup-x.y.z.exe`** da [última release](https://github.com/davidambz/mistyshot/releases/latest)
-e execute. Não precisa de administrador; já vem marcado para iniciar com o Windows.
+e execute. O instalador pede permissão de administrador **uma vez** e já vem marcado
+para iniciar com o Windows.
 
 Para atualizar, rode o instalador novo por cima: ele fecha o app, substitui e abre de novo.
 
@@ -56,6 +57,7 @@ Clique na notificação para abrir a imagem.
 > O PrtSc funciona mesmo com a opção do Windows 11 que o entrega à Ferramenta de Captura:
 > o MistyShot pega só <kbd>PrtSc</kbd> e <kbd>Ctrl</kbd>+<kbd>PrtSc</kbd>.
 > <kbd>Win</kbd>+<kbd>PrtSc</kbd> e <kbd>Alt</kbd>+<kbd>PrtSc</kbd> continuam com o Windows.
+> Também funciona em jogos que rodam como administrador, como o Genshin Impact.
 
 ### Opções (menu da bandeja)
 
@@ -124,6 +126,13 @@ SDR. Nesse caso o PNG sai idêntico ao que o Windows mostrava.
 **E jogos em tela cheia exclusiva?**
 Use janela sem bordas, o padrão da maioria dos jogos modernos. A tela cheia exclusiva
 pode não permitir captura.
+
+**Por que ele roda como administrador?**
+O Windows esconde as teclas apertadas em janelas de administrador dos programas comuns,
+então o PrtSc não chegaria em jogos como o Genshin Impact. O MistyShot é iniciado por uma
+tarefa agendada com privilégio elevado (a tarefa "MistyShot" no Agendador de Tarefas), por
+isso não aparece pedido de UAC ao ligar o PC nem ao abrir pelo menu Iniciar. As imagens e a
+pasta continuam abrindo como o seu usuário normal.
 
 **Onde fica o log?**
 `%APPDATA%\MistyShot\log.txt`: atalhos recebidos, capturas e erros.
